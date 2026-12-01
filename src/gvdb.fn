@@ -1,0 +1,279 @@
+package gvdb
+
+import gvariant
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+// A hash table inside a GVDB file: the byte range it takes.
+struct Table {
+    start u64
+    end u64
+}
+
+// One entry of a hash table.
+struct item {
+    hash u64
+    parent u64
+    keyStart u64
+    keySize u64
+    kind u64
+    start u64
+    end u64
+}
+
+// Where the parts of a hash table lie.
+struct shape {
+    buckets u64
+    bucketCount u64
+    items u64
+    count u64
+}
+
+fn noParent() u64 {
+    4294967295
+}
+
+fn missing() item {
+    item {
+        hash = 0
+        parent = 0
+        keyStart = 0
+        keySize = 0
+        kind = 0
+        start = 0
+        end = 0
+    }
+}
+
+// Hashes a key as GVDB does, adding each byte as a signed char.
+fn hashOf(key String) u64 {
+    var hash u64 = 5381
+    var at u64 = 0
+    while at < text.ByteLen(key) {
+        const code = texts.ByteAt(key, at)
+        hash = (hash * 33 + code) % 4294967296
+        if code >= 128 {
+            hash = (hash + 4294967040) % 4294967296
+        }
+        at += 1
+    }
+    hash
+}
+
+// A GVDB file read into memory, such as `gschemas.compiled` or a dconf
+// database.
+struct File {
+    data own bytes.Bytes
+    size u64
+
+    fn byteAt(self, at u64) u64 {
+        match self.data.At(at) {
+            Ok(value): value
+            Err(_): 0
+        }
+    }
+
+    fn word(self, at u64) u64 {
+        self.byteAt(at) | (self.byteAt(at + 1) << 8) |
+            (self.byteAt(at + 2) << 16) | (self.byteAt(at + 3) << 24)
+    }
+
+    fn half(self, at u64) u64 {
+        self.byteAt(at) | (self.byteAt(at + 1) << 8)
+    }
+
+    fn textAt(self, start u64, size u64) String {
+        const part = self.data.Slice(start, start + size) else {
+            return ""
+        }
+        match part.Text() {
+            Ok(written): written
+            Err(_): ""
+        }
+    }
+
+    fn pointer(self, at u64) Table {
+        const start = self.word(at)
+        const end = self.word(at + 4)
+        if start > end || end > self.size return Table { start = 0 end = 0 }
+        Table { start = start end = end }
+    }
+
+    // Returns the root hash table.
+    fn Root(self) Table {
+        self.pointer(16)
+    }
+
+    fn shapeOf(self, table Table) shape {
+        const empty = shape { buckets = 0 bucketCount = 0 items = 0 count = 0 }
+        if table.end < table.start + 8 return empty
+        const bloom = self.word(table.start) % 134217728
+        const bucketCount = self.word(table.start + 4)
+        const buckets = table.start + 8 + bloom * 4
+        const items = buckets + bucketCount * 4
+        if items > table.end return empty
+        const count = (table.end - items) / 24
+        shape {
+            buckets = buckets
+            bucketCount = bucketCount
+            items = items
+            count = count
+        }
+    }
+
+    fn itemAt(self, table Table, index u64) item {
+        const layout = self.shapeOf(table)
+        if index >= layout.count return missing()
+        const at = layout.items + index * 24
+        const keyStart = self.word(at + 8)
+        const keySize = self.half(at + 12)
+        if keyStart + keySize > self.size return missing()
+        item {
+            hash = self.word(at)
+            parent = self.word(at + 4)
+            keyStart = keyStart
+            keySize = keySize
+            kind = self.byteAt(at + 14)
+            start = self.word(at + 16)
+            end = self.word(at + 20)
+        }
+    }
+
+    fn keyOf(self, entry item) String {
+        self.textAt(entry.keyStart, entry.keySize)
+    }
+
+    fn nameOf(self, table Table, index u64, depth u64) String {
+        const entry = self.itemAt(table, index)
+        const part = self.keyOf(entry)
+        if entry.parent == noParent() || depth > 64 return part
+        self.nameOf(table, entry.parent, depth + 1) + part
+    }
+
+    fn matches(
+        self,
+        table Table,
+        entry item,
+        key String,
+        length u64,
+        depth u64
+    ) bool {
+        if entry.keySize > length || depth > 64 return false
+        const rest = length - entry.keySize
+        if texts.Slice(key, rest, length) != self.keyOf(entry) return false
+        if entry.parent == noParent() return rest == 0
+        const parent = self.itemAt(table, entry.parent)
+        self.matches(table, parent, key, rest, depth + 1)
+    }
+
+    fn find(self, table Table, key String) item {
+        const layout = self.shapeOf(table)
+        if layout.bucketCount == 0 return missing()
+        const hash = hashOf(key)
+        const bucket = hash % layout.bucketCount
+        var index = self.word(layout.buckets + bucket * 4)
+        var last = layout.count
+        if bucket + 1 < layout.bucketCount {
+            last = self.word(layout.buckets + (bucket + 1) * 4)
+        }
+        const length = text.ByteLen(key)
+        while index < last && index < layout.count {
+            const entry = self.itemAt(table, index)
+            const found = entry.hash == hash &&
+                self.matches(table, entry, key, length, 0)
+            if found return entry
+            index += 1
+        }
+        missing()
+    }
+
+    // Reports whether a table holds a key.
+    fn Has(self, table Table, key String) bool {
+        self.find(table, key).kind != 0
+    }
+
+    // Lists the full names of every key of a table, in the order the file
+    // keeps them.
+    fn Names(self, table Table) texts.List {
+        var found = texts.NewList()
+        const count = self.shapeOf(table).count
+        var index u64 = 0
+        while index < count {
+            found.Append(self.nameOf(table, index, 0))
+            index += 1
+        }
+        found
+    }
+
+    // Returns the value a table keeps under a key, unboxed from the
+    // variant GVDB stores.
+    fn Value(
+        self,
+        table Table,
+        key String
+    ) Result<gvariant.Variant, String> {
+        const entry = self.find(table, key)
+        if entry.kind != 118 return .Err("no value " + key)
+        if entry.start > entry.end || entry.end > self.size {
+            return .Err("broken value " + key)
+        }
+        const raw = self.data.Slice(entry.start, entry.end) else {
+            return .Err("broken value " + key)
+        }
+        const boxed = gvariant.FromBytes("v", raw) else problem {
+            return .Err(problem)
+        }
+        .Ok(boxed.Child(0))
+    }
+
+    // Returns the hash table kept under a key.
+    fn Table(self, table Table, key String) Result<Table, String> {
+        const entry = self.find(table, key)
+        if entry.kind != 72 return .Err("no table " + key)
+        if entry.start > entry.end || entry.end > self.size {
+            return .Err("broken table " + key)
+        }
+        .Ok(Table { start = entry.start end = entry.end })
+    }
+
+    // Lists the names a directory entry of a table holds, as dconf keeps
+    // the keys under a path.
+    fn Children(self, table Table, key String) texts.List {
+        var found = texts.NewList()
+        const entry = self.find(table, key)
+        if entry.kind != 76 || entry.end > self.size return found
+        var at = entry.start
+        while at + 4 <= entry.end {
+            found.Append(self.keyOf(self.itemAt(table, self.word(at))))
+            at += 4
+        }
+        found
+    }
+}
+
+// Reads a GVDB file kept in memory. Files written in big-endian order are
+// refused.
+fn FromBytes($data own bytes.Bytes) Result<own File, String> {
+    const size = data.Len() else {
+        return .Err("unreadable data")
+    }
+    const head = data.Slice(0, 8) else {
+        return .Err("not a GVDB file")
+    }
+    const signature = head.Text() else {
+        return .Err("not a GVDB file")
+    }
+    if signature == "raVGtnai" return .Err("big-endian GVDB file")
+    if size < 24 || signature != "GVariant" return .Err("not a GVDB file")
+    .Ok(own File { data = data size = size })
+}
+
+// Reads a GVDB file from disk.
+fn Open(path String) Result<own File, String> {
+    const data = fs.ReadBytesSync(path, 268435456) else {
+        return .Err("cannot read " + path)
+    }
+    FromBytes($data)
+}

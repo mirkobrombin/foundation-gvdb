@@ -1,0 +1,9 @@
+format foundation.package/v1
+name gvdb
+version 0.1.0
+language 1
+fcs strict
+source src
+test_source tests
+dependency gvariant ^0.1.0 registry foundation
+dependency texts ^0.1.11 registry foundation

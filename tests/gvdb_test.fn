@@ -1,0 +1,205 @@
+package gvdb
+
+import gvariant
+import std.bytes
+import texts
+
+// Holds the gschemas.compiled that glib-compile-schemas 2.88 writes for
+// the test schemas.
+fn compiledSchemas() String {
+    "4756617269616e74000000000000000018000000ac0000000000002805000000" +
+        "00000000010000000200000002000000040000005071184901000000ac000000" +
+        "0e004800bc0000001801000005150000ffffffff4c01000000004c004c010000" +
+        "5c01000095cc3e49010000005c0100000e0048006c010000ac01000041a29f61" +
+        "01000000bc0100000c004800c80100003c030000537b9a950100000031050000" +
+        "0d00480040050000b80500006465762e746573742e70616e656c000000000028" +
+        "03000000000000000000000002000000c07d7e0bffffffff1801000005007600" +
+        "2001000037010000e0ed9d7c0200000037010000040076004001000048010000" +
+        "05150000ffffffff4801000000004c00480100004c0100002e70617468000000" +
+        "2f6465762f746573742f6170702f70616e656c2f00007373697a650000000000" +
+        "300000000028752901000000030000000400000000000000020000006465762e" +
+        "746573742e72656c6f63000000000028020000000000000001000000460c9b7c" +
+        "01000000ac01000004007600b0010000b501000005150000ffffffffb5010000" +
+        "00004c00b8010000bc0100006e616d650000287329000000000000006465762e" +
+        "746573742e617070000000280d00000000000000000000000200000003000000" +
+        "050000000500000007000000070000000900000009000000090000000b000000" +
+        "0b00000027aa6d100b0000003c030000050076004803000057030000afdd2010" +
+        "0b000000570300000500760060030000a3030000f381d7480b000000a3030000" +
+        "0b007600b0030000ea030000c07d7e0bffffffffea03000005007600f0030000" +
+        "01040000997be3f60b000000010400000600760008040000320400000975660f" +
+        "0b00000032040000050076003804000050040000a5b0a3100b00000050040000" +
+        "0500760058040000730400004aba9a7c0b000000730400000400760078040000" +
+        "b204000026cd26190b000000b204000006007600b8040000bd0400005dfe1e25" +
+        "0b000000bd04000006007600c8040000d7040000c41545100b000000d7040000" +
+        "05007600e0040000ec04000005150000ffffffffec04000000004c00ec040000" +
+        "1805000084213a140b000000180500000600760020050000310500007469746c" +
+        "65000000000000004f76657272696464656e0000287329706172747300000000" +
+        "636c6f636b006461746500060b0000006600000001000000ff636c6f636b00ff" +
+        "02000000ff646174650000ff08000000ff7765656b0000ff0d00286173287961" +
+        "7529297065722d6465736b746f70000000000000000000006400000000000000" +
+        "4f74686572000000000062060000000053696e7479000000010062060c1c0028" +
+        "622879617b73767d29292e70617468002f6465762f746573742f6170702f0000" +
+        "73636f6c6f757200726564006300000000000000ff726564000000ff00000000" +
+        "ff677265656e00ff040028732879617529296578747261006100000000000000" +
+        "010000000069020f0028617b73767d2977696474680000008002000072000000" +
+        "64000000a00f000000286928792869692929296d6f6465006175746f00000000" +
+        "6500000000000000ff6c6967687400ff01000000ff6461726b0000ff07000000" +
+        "ff6175746f0000ff05002873287961752929726563656e74002861732977696e" +
+        "646f7700000000000a0000001400000000282869692929726174696f00000000" +
+        "000000000000f83f002864290400000005000000070000000c00000001000000" +
+        "020000000a0000000800000000000000060000000900000070616e656c2f0000" +
+        "6465762e746573742e70616e656c0000736465762e746573742e6d6f72650000" +
+        "000000280400000000000000010000000200000004000000c07d7e0bffffffff" +
+        "b805000005007600c0050000d205000005150000ffffffffd205000000004c00" +
+        "d4050000d80500006e583d0f01000000d805000005007600e0050000ec050000" +
+        "0eec986effffffffec05000008007600f8050000090600002e70617468000000" +
+        "2f6465762f746573742f6d6f72652f000073000002000000636f756e74000000" +
+        "fdffffffffffffff002878292e657874656e6473000000006465762e74657374" +
+        "2e72656c6f63000073"
+}
+
+fn schemas() own File {
+    const data = texts.FromHex(compiledSchemas()) else {
+        return own File { data = bytesOrEmpty() size = 0 }
+    }
+    match FromBytes($data) {
+        Ok(file): file
+        Err(_): own File { data = bytesOrEmpty() size = 0 }
+    }
+}
+
+fn printed(file File, table Table, key String) String {
+    match file.Value(table, key) {
+        Ok(value): gvariant.Print(value, true)
+        Err(problem): problem
+    }
+}
+
+test "the root table lists the schemas in file order" {
+    const file = schemas()
+    const names = file.Names(file.Root())
+    expect(texts.Join(names, ",") ==
+        "dev.test.panel,,dev.test.reloc,dev.test.app,dev.test.more")
+    expect(file.Has(file.Root(), "dev.test.app"))
+    expect(!file.Has(file.Root(), "dev.test.ap"))
+    expect(!file.Has(file.Root(), "dev.test.appx"))
+}
+
+test "values of dev.test.panel read as GLib reads them" {
+    const file = schemas()
+    const table = file.Table(file.Root(), "dev.test.panel") else {
+        expect(false)
+        return
+    }
+    expect(printed(file, table, ".path") == "'/dev/test/app/panel/'")
+    expect(printed(file, table, "size") == "(uint32 48,)")
+}
+
+test "values of dev.test.reloc read as GLib reads them" {
+    const file = schemas()
+    const table = file.Table(file.Root(), "dev.test.reloc") else {
+        expect(false)
+        return
+    }
+    expect(printed(file, table, "name") == "('',)")
+}
+
+test "values of dev.test.app read as GLib reads them" {
+    const file = schemas()
+    const table = file.Table(file.Root(), "dev.test.app") else {
+        expect(false)
+        return
+    }
+    expect(printed(file, table, "title") == "('Overridden',)")
+    expect(
+        printed(file, table, "parts") ==
+        "(['clock', 'date'], (byte 0x66, [uint32 1, 1869374463, 4" +
+        "278217571, 2, 1952539903, 4278190181, 8, 1701148671, 427" +
+        "8190187]))"
+    )
+    expect(
+        printed(file, table, "per-desktop") ==
+        "(false, (byte 0x64, {'Other': <false>, 'Sinty': <true>}))"
+    )
+    expect(printed(file, table, ".path") == "'/dev/test/app/'")
+    expect(
+        printed(file, table, "colour") ==
+        "('red', (byte 0x63, [uint32 0, 1684370175, 4278190080, 0" +
+        ", 1701996543, 4278218341]))"
+    )
+    expect(printed(file, table, "extra") == "({'a': <1>},)")
+    expect(printed(file, table, "width") == "(640, (byte 0x72, (100, 4000)))")
+    expect(
+        printed(file, table, "mode") ==
+        "('auto', (byte 0x65, [uint32 0, 1734962431, 4278219880, " +
+        "1, 1918985471, 4278190187, 7, 1953849855, 4278190191]))"
+    )
+    expect(printed(file, table, "recent") == "(@as [],)")
+    expect(printed(file, table, "window") == "((10, 20),)")
+    expect(printed(file, table, "ratio") == "(1.5,)")
+    expect(printed(file, table, "panel/") == "'dev.test.panel'")
+}
+
+test "values of dev.test.more read as GLib reads them" {
+    const file = schemas()
+    const table = file.Table(file.Root(), "dev.test.more") else {
+        expect(false)
+        return
+    }
+    expect(printed(file, table, ".path") == "'/dev/test/more/'")
+    expect(printed(file, table, "count") == "(int64 -3,)")
+    expect(printed(file, table, ".extends") == "'dev.test.reloc'")
+}
+
+test "directory entries list their children" {
+    const file = schemas()
+    const table = file.Table(file.Root(), "dev.test.app") else {
+        expect(false)
+        return
+    }
+    expect(file.Children(table, "").Len() > 0)
+    expect(!file.Has(table, "missing"))
+    expect(file.Names(table).Len() == 13)
+}
+
+test "files that are not GVDB are refused" {
+    match FromBytes(bytesOrEmpty()) {
+        Ok(_): expect(false)
+        Err(problem): expect(problem == "not a GVDB file")
+    }
+}
+
+fn bytesOrEmpty() own bytes.Bytes {
+    bytes.FromText("")
+}
+
+fn defaultTitle() String {
+    const path = "/usr/share/glib-2.0/schemas/gschemas.compiled"
+    const file = Open(path) else {
+        return ""
+    }
+    const schema = file.Table(file.Root(), "org.example.app") else {
+        return ""
+    }
+    match file.Value(schema, "title") {
+        Ok(value): gvariant.Print(value.Child(0), false)
+        Err(_): ""
+    }
+}
+
+test "the README example finds nothing for a missing schema" {
+    expect(defaultTitle() == "")
+}
+
+test "a nested value unboxes to the default" {
+    const file = schemas()
+    const schema = file.Table(file.Root(), "dev.test.app") else {
+        expect(false)
+        return
+    }
+    match file.Value(schema, "title") {
+        Ok(value): expect(gvariant.Print(value.Child(0), false) ==
+            "'Overridden'")
+        Err(_): expect(false)
+    }
+}
